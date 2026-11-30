@@ -1,0 +1,18 @@
+# Environnement virtuel et caches
+venv/
+__pycache__/
+.pytest_cache/
+
+# Modèles générés
+*.joblib
+*.pkl
+
+# Données
+*.csv
+data/
+
+# Fichiers de configuration sensibles
+.env
+.env.*
+*.pem
+*.key

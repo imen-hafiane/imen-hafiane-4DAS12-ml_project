@@ -1,0 +1,187 @@
+import argparse
+import subprocess
+import sys
+import os
+import shutil
+from pathlib import Path
+from prefect import flow, get_run_logger, task
+
+PYTHON = sys.executable
+SOURCE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py"]
+TEST_FILE = "test_model_pipeline.py"
+REPO_URL = os.environ.get(
+    "REPO_URL", "https://github.com/imen-hafiane/imen-hafiane-4DAS12-ml_project"
+)
+
+
+def _run(cmd):
+    """Exécute une commande et lève une erreur si elle échoue."""
+    logger = get_run_logger()
+    logger.info("Commande : %s", " ".join(cmd))
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.stdout:
+        logger.info(result.stdout)
+    if result.stderr:
+        logger.info(result.stderr)
+    if result.returncode != 0:
+        raise RuntimeError(f"Échec (code {result.returncode}) : {' '.join(cmd)}")
+
+
+# ---------------------------- TASKS : environnement -----------------------------
+@task(name="install-dependencies")
+def install_dependencies():
+    _run(
+        [
+            PYTHON,
+            "-m",
+            "pip",
+            "install",
+            "--default-timeout=100",
+            "--retries",
+            "10",
+            "-r",
+            "requirements.txt",
+        ]
+    )
+
+
+@task(name="fetch-project")
+def fetch_project():
+    """Met à jour le dépôt s'il existe, sinon le clone."""
+    if Path(".git").exists():
+        _run(["git", "pull", "--ff-only"])
+    else:
+        _run(["git", "clone", REPO_URL, "."])
+
+
+@task(name="clean-artifacts")
+def clean_artifacts():
+    """Supprime les fichiers générés (modèle, scaler, caches)."""
+    for name in ["model.joblib", "scaler.joblib"]:
+        Path(name).unlink(missing_ok=True)
+    for folder in ["__pycache__", ".pytest_cache"]:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+# ---------------------------- TASKS : suivi du code -----------------------------
+@task(name="format-code")
+def format_code():
+    _run([PYTHON, "-m", "black", *SOURCE_FILES])
+
+
+@task(name="check-quality")
+def check_quality():
+    _run([PYTHON, "-m", "flake8", "--max-line-length=88", *SOURCE_FILES])
+
+
+@task(name="check-security")
+def check_security():
+    _run([PYTHON, "-m", "bandit", "-q", "-ll", *SOURCE_FILES])
+
+
+@task(name="run-unit-tests")
+def run_unit_tests():
+    _run([PYTHON, "-m", "pytest", "-q", TEST_FILE])
+
+
+# ---------------------------- TASKS : data / modèle -----------------------------
+@task(name="prepare-data")
+def prepare_data():
+    _run([PYTHON, "main.py", "--prepare"])
+
+
+@task(name="train-model")
+def train_model():
+    _run([PYTHON, "main.py", "--train"])
+
+
+@task(name="save-model")
+def save_model():
+    _run([PYTHON, "main.py", "--save"])
+
+
+@task(name="load-model")
+def load_model():
+    _run([PYTHON, "main.py", "--load"])
+
+
+@task(name="evaluate-model")
+def evaluate_model():
+    _run([PYTHON, "main.py", "--evaluate"])
+
+
+@task(name="predict")
+def predict():
+    _run([PYTHON, "main.py", "--predict"])
+
+
+# --------------------------------- FLOWS ---------------------------------------
+@flow(name="clean", log_prints=True)
+def flow_clean():
+    clean_artifacts()
+
+
+@flow(name="install", log_prints=True)
+def flow_install():
+    install_dependencies()
+
+
+@flow(name="code", log_prints=True)
+def flow_code():
+    format_code()
+    check_quality()
+    check_security()
+    run_unit_tests()
+
+
+@flow(name="train", log_prints=True)
+def flow_train():
+    prepare_data()
+    train_model()
+
+
+@flow(name="evaluate", log_prints=True)
+def flow_evaluate():
+    load_model()
+    evaluate_model()
+
+
+@flow(name="predict", log_prints=True)
+def flow_predict():
+    predict()
+
+
+@flow(name="all", log_prints=True)
+def flow_all():
+    install_dependencies()
+    format_code()
+    check_quality()
+    check_security()
+    run_unit_tests()
+    prepare_data()
+    train_model()
+    save_model()
+    evaluate_model()
+
+
+FLOWS = {
+    "clean": flow_clean,
+    "install": flow_install,
+    "code": flow_code,
+    "train": flow_train,
+    "entrainement": flow_train,
+    "evaluate": flow_evaluate,
+    "predict": flow_predict,
+    "all": flow_all,
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Pipeline ML orchestré par Prefect")
+    parser.add_argument("--flow", choices=sorted(FLOWS), default="all")
+    args = parser.parse_args()
+    FLOWS[args.flow]()
+
+
+if __name__ == "__main__":
+    main()
