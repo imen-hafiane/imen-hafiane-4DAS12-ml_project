@@ -15,4 +15,5 @@ data/
 .env
 .env.*
 *.pem
-*.key
+*.key*.log
+nohup.out

@@ -7,7 +7,7 @@ from pathlib import Path
 from prefect import flow, get_run_logger, task
 
 PYTHON = sys.executable
-SOURCE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py"]
+SOURCE_FILES = ["model_pipeline.py", "main.py", "pipeline_prefect.py", "app.py"]
 TEST_FILE = "test_model_pipeline.py"
 REPO_URL = os.environ.get(
     "REPO_URL", "https://github.com/imen-hafiane/imen-hafiane-4DAS12-ml_project"
@@ -151,6 +151,38 @@ def flow_predict():
     predict()
 
 
+# 0.0.0.0 : l'API doit être joignable depuis Windows (WSL) ; usage local uniquement.
+API_HOST = "0.0.0.0"  # nosec B104
+API_PORT = "8001"
+
+
+@task(name="start-api")
+def start_api():
+    """Lance le serveur Uvicorn (reste actif jusqu'à Ctrl+C)."""
+    logger = get_run_logger()
+    logger.info("Documentation : http://127.0.0.1:%s/docs", API_PORT)
+    command = [
+        PYTHON,
+        "-m",
+        "uvicorn",
+        "app:app",
+        "--reload",
+        "--host",
+        API_HOST,
+        "--port",
+        API_PORT,
+    ]
+    try:
+        subprocess.run(command, check=True)
+    except KeyboardInterrupt:
+        logger.info("API arrêtée par l'utilisateur.")
+
+
+@flow(name="api", log_prints=True)
+def flow_api():
+    start_api()
+
+
 @flow(name="all", log_prints=True)
 def flow_all():
     install_dependencies()
@@ -172,6 +204,7 @@ FLOWS = {
     "entrainement": flow_train,
     "evaluate": flow_evaluate,
     "predict": flow_predict,
+    "api": flow_api,
     "all": flow_all,
 }
 
