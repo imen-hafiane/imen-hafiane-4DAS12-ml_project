@@ -5,6 +5,8 @@ from sklearn.metrics import accuracy_score
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import LabelEncoder, StandardScaler
 
+GENDER_CODES = {"Female": 0, "Male": 1}
+
 
 def prepare_data(data_path="Churn_Modelling.csv"):
     """Charge le CSV, prétraite les données et les sépare en train/test.
@@ -76,3 +78,23 @@ def load_model(model_path="model.joblib"):
     model = joblib.load(model_path)
     print(f"Model loaded from {model_path}")
     return model
+
+
+def load_scaler(scaler_path="scaler.joblib"):
+    """Charge le scaler sauvegardé par prepare_data."""
+    scaler = joblib.load(scaler_path)
+    print(f"Scaler loaded from {scaler_path}")
+    return scaler
+
+
+def predict_observation(model, scaler, features):
+    """Prédit la sortie pour une observation donnée."""
+    columns = list(scaler.feature_names_in_)
+    missing = [name for name in columns if name not in features]
+    if missing:
+        raise ValueError(f"Features manquantes : {missing}")
+    row = dict(features)
+    if row.get("Gender") in GENDER_CODES:
+        row["Gender"] = GENDER_CODES[row["Gender"]]
+    x_new = scaler.transform(pd.DataFrame([row], columns=columns))
+    return int(model.predict(x_new)[0])

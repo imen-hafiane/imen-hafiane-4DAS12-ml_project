@@ -6,7 +6,9 @@ import pytest
 from model_pipeline import (
     evaluate_model,
     load_model,
+    load_scaler,
     predict,
+    predict_observation,
     prepare_data,
     save_model,
     train_model,
@@ -174,3 +176,47 @@ def test_predict_missing_model_raises(prepared, tmp_path):
     _, x_test, _, _ = prepared
     with pytest.raises(FileNotFoundError):
         predict(x_test, str(tmp_path / "absent.joblib"))
+
+# ------------------------------ load_scaler ------------------------------------
+@pytest.fixture
+def scaler(prepared, tmp_path):
+    """Scaler sauvegardé par prepare_data."""
+    return load_scaler(str(tmp_path / "scaler.joblib"))
+
+
+def test_load_scaler_returns_fitted_scaler(scaler):
+    assert scaler.n_features_in_ == 4
+
+
+def test_load_scaler_missing_file_raises(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_scaler(str(tmp_path / "absent.joblib"))
+
+
+# --------------------------- predict_observation -------------------------------
+VALID_CUSTOMER = {"CreditScore": 600, "Gender": "Female", "Age": 40, "Balance": 5e4}
+
+
+def test_predict_observation_returns_0_or_1(trained_model, scaler):
+    assert predict_observation(trained_model, scaler, VALID_CUSTOMER) in (0, 1)
+
+
+def test_predict_observation_encodes_gender(trained_model, scaler):
+    as_text = predict_observation(trained_model, scaler, VALID_CUSTOMER)
+    as_code = predict_observation(
+        trained_model, scaler, {**VALID_CUSTOMER, "Gender": 0}
+    )
+    assert as_text == as_code
+
+
+def test_predict_observation_missing_feature_raises(trained_model, scaler):
+    incomplete = {k: v for k, v in VALID_CUSTOMER.items() if k != "Age"}
+    with pytest.raises(ValueError):
+        predict_observation(trained_model, scaler, incomplete)
+
+
+def test_predict_observation_invalid_gender_raises(trained_model, scaler):
+    with pytest.raises(ValueError):
+        predict_observation(
+            trained_model, scaler, {**VALID_CUSTOMER, "Gender": "Inconnu"}
+        )
