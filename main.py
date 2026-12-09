@@ -1,3 +1,5 @@
+"""Point d'entrée en ligne de commande du pipeline ML."""
+
 import argparse
 
 from model_pipeline import (
@@ -6,6 +8,8 @@ from model_pipeline import (
     predict,
     prepare_data,
     save_model,
+    track_evaluation,
+    track_training,
     train_model,
 )
 
@@ -13,12 +17,16 @@ from model_pipeline import (
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--prepare", action="store_true", help="Prepare the data")
-    parser.add_argument("--train", action="store_true", help="Train the model")
-    parser.add_argument("--evaluate", action="store_true", help="Evaluate the model")
+    parser.add_argument("--train", action="store_true", help="Train, save and track")
+    parser.add_argument("--evaluate", action="store_true", help="Evaluate and track")
     parser.add_argument("--predict", action="store_true", help="Predict on test data")
     parser.add_argument("--save", action="store_true", help="Train and save the model")
     parser.add_argument("--load", action="store_true", help="Load the model")
+    parser.add_argument("--n-estimators", type=int, default=100, help="Nombre d'arbres")
+    parser.add_argument("--max-depth", type=int, default=None, help="Profondeur max")
+    parser.add_argument("--run-name", default=None, help="Nom du run MLflow")
     args = parser.parse_args()
+    hyperparams = {"n_estimators": args.n_estimators, "max_depth": args.max_depth}
 
     if args.prepare:
         prepare_data()
@@ -26,14 +34,17 @@ def main():
 
     if args.train:
         x_train, x_test, y_train, y_test = prepare_data()
-        model = train_model(x_train, y_train)
+        model = train_model(x_train, y_train, **hyperparams)
         save_model(model)
-        print("Model trained and saved.")
+        run_id = track_training(model, x_train, hyperparams, args.run_name)
+        print(f"Model trained and saved. MLflow run: {run_id}")
 
     if args.evaluate:
         x_train, x_test, y_train, y_test = prepare_data()
         model = load_model()
         evaluate_model(model, x_test, y_test)
+        metrics = track_evaluation(model, x_test, y_test)
+        print(f"Metrics logged to MLflow: {metrics}")
 
     if args.predict:
         x_train, x_test, y_train, y_test = prepare_data()
@@ -42,7 +53,7 @@ def main():
 
     if args.save:
         x_train, x_test, y_train, y_test = prepare_data()
-        model = train_model(x_train, y_train)
+        model = train_model(x_train, y_train, **hyperparams)
         save_model(model)
         print("Model trained and saved.")
 

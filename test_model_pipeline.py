@@ -1,8 +1,10 @@
 
+import mlflow
 import numpy as np
 import pandas as pd
 import pytest
 
+import model_pipeline
 from model_pipeline import (
     evaluate_model,
     load_model,
@@ -11,6 +13,8 @@ from model_pipeline import (
     predict_observation,
     prepare_data,
     save_model,
+    track_evaluation,
+    track_training,
     train_model,
 )
 
@@ -220,3 +224,79 @@ def test_predict_observation_invalid_gender_raises(trained_model, scaler):
         predict_observation(
             trained_model, scaler, {**VALID_CUSTOMER, "Gender": "Inconnu"}
         )
+
+
+# ------------------------ train_model : hyperparamètres ------------------------
+def test_train_model_custom_hyperparameters(prepared):
+    x_train, _, y_train, _ = prepared
+    model = train_model(x_train, y_train, n_estimators=10, max_depth=3)
+    assert model.n_estimators == 10
+    assert model.max_depth == 3
+
+
+# ------------------------------ suivi MLflow -----------------------------------
+@pytest.fixture
+def mlflow_local(tmp_path, monkeypatch):
+    """Redirige MLflow vers une base SQLite temporaire : aucun serveur requis."""
+    monkeypatch.chdir(tmp_path)
+    uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
+    monkeypatch.setattr(model_pipeline, "TRACKING_URI", uri)
+
+
+@pytest.fixture
+def existing_run(mlflow_local, tmp_path):
+    """Run vide, mémorisé dans last_run_id.txt comme après un entraînement."""
+    model_pipeline._setup_mlflow()
+    with mlflow.start_run() as run:
+        pass
+    (tmp_path / "last_run_id.txt").write_text(run.info.run_id)
+    return run.info.run_id
+
+
+def test_track_training_logs_params_tags_and_run_id(
+    trained_model, prepared, mlflow_local, tmp_path
+):
+    params = {"n_estimators": 100, "max_depth": None}
+    run_id = track_training(trained_model, prepared[0], params, run_name="test-run")
+    run = mlflow.get_run(run_id)
+    assert run.data.params["n_estimators"] == "100"
+    assert run.data.params["n_train_rows"] == "48"
+    assert run.data.tags["model_name"] == "RandomForestClassifier"
+    assert (tmp_path / "last_run_id.txt").read_text() == run_id
+
+
+def test_track_training_without_scaler_still_logs(
+    trained_model, prepared, mlflow_local, tmp_path
+):
+    (tmp_path / "scaler.joblib").unlink()
+    params = {"n_estimators": 100, "max_depth": None}
+    run_id = track_training(trained_model, prepared[0], params)
+    assert mlflow.get_run(run_id).info.status == "FINISHED"
+
+
+def test_track_evaluation_logs_metrics_in_training_run(
+    trained_model, prepared, existing_run
+):
+    _, x_test, _, y_test = prepared
+    metrics = track_evaluation(trained_model, x_test, y_test)
+    logged = mlflow.get_run(existing_run).data.metrics
+    assert logged["accuracy"] == pytest.approx(metrics["accuracy"])
+    assert {"precision", "recall", "f1"} <= set(logged)
+
+
+def test_track_evaluation_without_previous_run_opens_new_run(
+    trained_model, prepared, mlflow_local
+):
+    _, x_test, _, y_test = prepared
+    track_evaluation(trained_model, x_test, y_test)
+    runs = mlflow.search_runs(experiment_names=[model_pipeline.EXPERIMENT_NAME])
+    assert len(runs) == 1
+
+
+def test_track_evaluation_single_class_skips_roc_auc(
+    trained_model, prepared, existing_run
+):
+    _, x_test, _, _ = prepared
+    only_ones = np.ones(len(x_test), dtype=int)
+    metrics = track_evaluation(trained_model, x_test, only_ones)
+    assert "roc_auc" not in metrics

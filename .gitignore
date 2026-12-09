@@ -17,3 +17,11 @@ data/
 *.pem
 *.key*.log
 nohup.out
+mlflow.db
+mlruns/
+mlartifacts/
+mlflow.log
+mlflow.db
+mlruns/
+mlartifacts/
+last_run_id.txt

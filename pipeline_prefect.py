@@ -1,4 +1,5 @@
 import argparse
+import inspect
 import subprocess
 import sys
 import os
@@ -90,14 +91,26 @@ def prepare_data():
     _run([PYTHON, "main.py", "--prepare"])
 
 
+def training_args(n_estimators, max_depth, run_name=None):
+    """Options de main.py pour l'entraînement (hyperparamètres, nom du run)."""
+    args = ["--n-estimators", str(n_estimators)]
+    if max_depth is not None:
+        args += ["--max-depth", str(max_depth)]
+    if run_name:
+        args += ["--run-name", run_name]
+    return args
+
+
 @task(name="train-model")
-def train_model():
-    _run([PYTHON, "main.py", "--train"])
+def train_model(n_estimators=100, max_depth=None, run_name=None):
+    options = training_args(n_estimators, max_depth, run_name)
+    _run([PYTHON, "main.py", "--train", *options])
 
 
 @task(name="save-model")
-def save_model():
-    _run([PYTHON, "main.py", "--save"])
+def save_model(n_estimators=100, max_depth=None):
+    options = training_args(n_estimators, max_depth)
+    _run([PYTHON, "main.py", "--save", *options])
 
 
 @task(name="load-model")
@@ -135,9 +148,9 @@ def flow_code():
 
 
 @flow(name="train", log_prints=True)
-def flow_train():
+def flow_train(n_estimators=100, max_depth=None, run_name=None):
     prepare_data()
-    train_model()
+    train_model(n_estimators, max_depth, run_name)
 
 
 @flow(name="evaluate", log_prints=True)
@@ -184,15 +197,15 @@ def flow_api():
 
 
 @flow(name="all", log_prints=True)
-def flow_all():
+def flow_all(n_estimators=100, max_depth=None, run_name=None):
     install_dependencies()
     format_code()
     check_quality()
     check_security()
     run_unit_tests()
     prepare_data()
-    train_model()
-    save_model()
+    train_model(n_estimators, max_depth, run_name)
+    save_model(n_estimators, max_depth)
     evaluate_model()
 
 
@@ -212,8 +225,18 @@ FLOWS = {
 def main():
     parser = argparse.ArgumentParser(description="Pipeline ML orchestré par Prefect")
     parser.add_argument("--flow", choices=sorted(FLOWS), default="all")
+    parser.add_argument("--n-estimators", type=int, default=100, help="Nombre d'arbres")
+    parser.add_argument("--max-depth", type=int, default=None, help="Profondeur max")
+    parser.add_argument("--run-name", default=None, help="Nom du run MLflow")
     args = parser.parse_args()
-    FLOWS[args.flow]()
+    options = {
+        "n_estimators": args.n_estimators,
+        "max_depth": args.max_depth,
+        "run_name": args.run_name,
+    }
+    flow = FLOWS[args.flow]
+    accepted = inspect.signature(flow.fn).parameters
+    flow(**{name: value for name, value in options.items() if name in accepted})
 
 
 if __name__ == "__main__":

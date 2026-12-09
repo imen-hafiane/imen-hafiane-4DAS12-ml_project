@@ -3,10 +3,10 @@ pandas
 scikit-learn
 matplotlib
 jupyter
-mlflow
 fastapi version: 0.150.0
 uvicorn version: 0.54.0
 joblib
 prefect
  streamlit==1.68.0
 requests==2.34.2
+mlflow==3.18.0
