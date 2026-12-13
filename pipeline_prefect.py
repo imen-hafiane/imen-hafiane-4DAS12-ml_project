@@ -2,9 +2,11 @@ import argparse
 import inspect
 import subprocess
 import sys
+import time
 import os
 import shutil
 from pathlib import Path
+import requests
 from prefect import flow, get_run_logger, task
 
 PYTHON = sys.executable
@@ -149,12 +151,14 @@ def flow_code():
 
 @flow(name="train", log_prints=True)
 def flow_train(n_estimators=100, max_depth=None, run_name=None):
+    start_mlflow()
     prepare_data()
     train_model(n_estimators, max_depth, run_name)
 
 
 @flow(name="evaluate", log_prints=True)
 def flow_evaluate():
+    start_mlflow()
     load_model()
     evaluate_model()
 
@@ -196,8 +200,77 @@ def flow_api():
     start_api()
 
 
+MLFLOW_PORT = "5000"
+MLFLOW_URL = f"http://127.0.0.1:{MLFLOW_PORT}"
+# 0.0.0.0 : interface joignable depuis Windows (WSL) ; usage local uniquement.
+MLFLOW_HOST = "0.0.0.0"  # nosec B104
+
+
+def mlflow_is_up():
+    """Indique si le serveur MLflow répond sur /health."""
+    try:
+        return requests.get(f"{MLFLOW_URL}/health", timeout=2).status_code == 200
+    except requests.RequestException:
+        return False
+
+
+@task(name="start-mlflow")
+def start_mlflow(wait_seconds=60):
+    """Démarre le serveur MLflow en arrière-plan s'il n'est pas déjà lancé."""
+    logger = get_run_logger()
+    if mlflow_is_up():
+        logger.info("MLflow déjà démarré : %s", MLFLOW_URL)
+        return
+    command = [
+        PYTHON,
+        "-m",
+        "mlflow",
+        "server",
+        "--backend-store-uri",
+        "sqlite:///mlflow.db",
+        "--host",
+        MLFLOW_HOST,
+        "--port",
+        MLFLOW_PORT,
+    ]
+    with open("mlflow.log", "ab") as log_file:
+        # start_new_session : le serveur survit à la fin du flow.
+        subprocess.Popen(
+            command, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True
+        )
+    for _ in range(wait_seconds):
+        if mlflow_is_up():
+            logger.info("MLflow démarré : %s", MLFLOW_URL)
+            return
+        time.sleep(1)
+    raise RuntimeError("MLflow n'a pas démarré : voir mlflow.log")
+
+
+@task(name="stop-mlflow")
+def stop_mlflow():
+    """Arrête le serveur MLflow ([m] : pkill ne doit pas se détecter lui-même)."""
+    logger = get_run_logger()
+    subprocess.run(["pkill", "-f", "[m]lflow.server"], check=False)
+    time.sleep(2)
+    if mlflow_is_up():
+        raise RuntimeError("MLflow répond encore après l'arrêt.")
+    logger.info("MLflow arrêté.")
+
+
+@flow(name="mlflow", log_prints=True)
+def flow_mlflow():
+    start_mlflow()
+
+
+@flow(name="mlflow-stop", log_prints=True)
+def flow_mlflow_stop():
+    stop_mlflow()
+
+
 @flow(name="all", log_prints=True)
 def flow_all(n_estimators=100, max_depth=None, run_name=None):
+    fetch_project()
+    start_mlflow()
     install_dependencies()
     format_code()
     check_quality()
@@ -218,6 +291,8 @@ FLOWS = {
     "evaluate": flow_evaluate,
     "predict": flow_predict,
     "api": flow_api,
+    "mlflow": flow_mlflow,
+    "mlflow-stop": flow_mlflow_stop,
     "all": flow_all,
 }
 
