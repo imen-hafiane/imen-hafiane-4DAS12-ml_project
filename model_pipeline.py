@@ -6,8 +6,6 @@ import tempfile
 from pathlib import Path
 
 import joblib
-import mlflow
-import mlflow.sklearn
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (
@@ -29,9 +27,6 @@ GENDER_CODES = {"Female": 0, "Male": 1}
 TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
 EXPERIMENT_NAME = "churn-prediction"
 RUN_ID_FILE = "last_run_id.txt"
-
-# Adresse du serveur MLflow : simple réglage, aucune connexion à ce stade.
-mlflow.set_tracking_uri(TRACKING_URI)
 
 
 # --------------------------------- Pipeline ML ----------------------------------
@@ -141,6 +136,8 @@ def predict_observation(model, scaler, features):
 # ------------------------------- Suivi MLflow -----------------------------------
 def _setup_mlflow():
     """Configure MLflow à la demande (jamais à l'import)."""
+    import mlflow
+
     mlflow.set_tracking_uri(TRACKING_URI)
     mlflow.set_experiment(EXPERIMENT_NAME)
 
@@ -196,6 +193,9 @@ def track_training(model, x_train, params, run_name=None):
     Retourne l'identifiant du run, aussi écrit dans RUN_ID_FILE : l'évaluation
     pourra ainsi rouvrir ce même run, même depuis un autre processus.
     """
+    import mlflow
+    import mlflow.sklearn
+
     _setup_mlflow()
     example = pd.DataFrame(x_train[:5], columns=_feature_names(x_train.shape[1]))
     with mlflow.start_run(run_name=run_name) as run:
@@ -232,6 +232,8 @@ def track_evaluation(model, x_test, y_test, run_id=None):
     réunir paramètres et métriques ; ouvre un nouveau run s'il n'y en a pas.
     Retourne le dictionnaire des métriques.
     """
+    import mlflow
+
     _setup_mlflow()
     y_pred = model.predict(x_test)
     metrics = {

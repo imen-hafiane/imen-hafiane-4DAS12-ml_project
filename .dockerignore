@@ -1,0 +1,27 @@
+# Environnement virtuel, historique Git et caches
+venv/
+.git/
+.gitignore
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Historique MLflow : seul le champion exporté dans model/ est embarqué
+mlruns/
+mlartifacts/
+mlflow.db
+last_run_id.txt
+
+# Données, notebooks et journaux
+*.csv
+*.ipynb
+.ipynb_checkpoints/
+*.log
+
+# Modèle et scaler de la racine (le conteneur utilise ceux de model/)
+model.joblib
+scaler.joblib
+
+# Secrets : jamais dans une image publiée
+.env
+.env.*

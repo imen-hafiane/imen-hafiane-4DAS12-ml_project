@@ -282,6 +282,84 @@ def flow_all(n_estimators=100, max_depth=None, run_name=None):
     evaluate_model()
 
 
+# --------------------------------- Docker (CD) -----------------------------------
+DOCKER_ID = os.environ.get("DOCKER_ID", "imenhafiane")
+IMAGE_NAME = "imen_hafiane_4das12_mlops"
+IMAGE_TAG = os.environ.get("IMAGE_TAG", "1.0")
+CONTAINER_NAME = "api_mlops"
+HOST_PORT = "8001"  # le port 8000 est pris par le relais webhook
+LOCAL_IMAGE = f"{IMAGE_NAME}:{IMAGE_TAG}"
+HUB_IMAGE = f"{DOCKER_ID}/{IMAGE_NAME}:{IMAGE_TAG}"
+
+
+def api_container_ready():
+    """Indique si l'API du conteneur répond et si son modèle est chargé."""
+    try:
+        response = requests.get(f"http://127.0.0.1:{HOST_PORT}/health", timeout=2)
+        return response.status_code == 200 and response.json()["model_loaded"]
+    except (requests.RequestException, ValueError, KeyError):
+        return False
+
+
+@task(name="exporter-modele")
+def exporter_modele():
+    """Exporte le modèle champion du Registry MLflow dans model/."""
+    _run([PYTHON, "export_model.py"])
+
+
+@task(name="construire-image")
+def construire_image():
+    """Construit l'image avec le nom imposé et un tag de version."""
+    _run(["docker", "build", "-t", LOCAL_IMAGE, "."])
+
+
+@task(name="pousser-image")
+def pousser_image():
+    """Tague l'image avec l'identifiant Docker Hub, puis la publie."""
+    _run(["docker", "tag", LOCAL_IMAGE, HUB_IMAGE])
+    _run(["docker", "push", HUB_IMAGE])
+
+
+@task(name="lancer-conteneur")
+def lancer_conteneur():
+    """Supprime l'ancien conteneur s'il existe, puis lance le nouveau."""
+    subprocess.run(["docker", "rm", "-f", CONTAINER_NAME], capture_output=True)
+    _run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "-p",
+            f"{HOST_PORT}:8000",
+            "--name",
+            CONTAINER_NAME,
+            HUB_IMAGE,
+        ]
+    )
+
+
+@task(name="verifier-api")
+def verifier_api(wait_seconds=60):
+    """Attend que l'API du conteneur réponde (route /health)."""
+    logger = get_run_logger()
+    for _ in range(wait_seconds):
+        if api_container_ready():
+            logger.info("API du conteneur prête : http://127.0.0.1:%s/docs", HOST_PORT)
+            return
+        time.sleep(1)
+    raise RuntimeError(f"L'API ne répond pas : docker logs {CONTAINER_NAME}")
+
+
+@flow(name="cd", log_prints=True)
+def flow_cd():
+    start_mlflow()
+    exporter_modele()
+    construire_image()
+    pousser_image()
+    lancer_conteneur()
+    verifier_api()
+
+
 FLOWS = {
     "clean": flow_clean,
     "install": flow_install,
@@ -291,6 +369,7 @@ FLOWS = {
     "evaluate": flow_evaluate,
     "predict": flow_predict,
     "api": flow_api,
+    "cd": flow_cd,
     "mlflow": flow_mlflow,
     "mlflow-stop": flow_mlflow_stop,
     "all": flow_all,
