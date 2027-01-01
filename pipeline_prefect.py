@@ -107,6 +107,8 @@ def training_args(n_estimators, max_depth, run_name=None):
 def train_model(n_estimators=100, max_depth=None, run_name=None):
     options = training_args(n_estimators, max_depth, run_name)
     _run([PYTHON, "main.py", "--train", *options])
+    # main.py tourne dans un autre processus : il transmet le run_id par ce fichier.
+    return Path("last_run_id.txt").read_text().strip()
 
 
 @task(name="save-model")
@@ -130,6 +132,39 @@ def predict():
     _run([PYTHON, "main.py", "--predict"])
 
 
+# ------------------------- TASKS : monitoring (Elasticsearch) --------------------
+ES_URL = os.environ.get("ES_URL", "http://localhost:9200")
+
+
+@task(name="verifier-es")
+def verifier_es():
+    """Arrête le flow dès le début si Elasticsearch ne répond pas."""
+    try:
+        requests.get(ES_URL, timeout=5).raise_for_status()
+    except requests.RequestException as error:
+        raise RuntimeError(
+            f"Elasticsearch ne répond pas sur {ES_URL} : docker compose up -d"
+        ) from error
+
+
+@task(name="envoyer_monitoring", retries=2, retry_delay_seconds=10)
+def envoyer_monitoring(run_id):
+    """Envoie le run MLflow (paramètres et métriques) dans Elasticsearch."""
+    from model_pipeline import push_run_to_es
+
+    document = push_run_to_es(run_id)
+    get_run_logger().info("Run envoyé dans Elasticsearch : %s", document)
+
+
+def envoyer_sans_bloquer(run_id):
+    """Un échec de l'envoi est signalé, mais ne fait pas échouer le flow."""
+    state = envoyer_monitoring(run_id, return_state=True)
+    if state.is_failed():
+        get_run_logger().warning(
+            "Run %s non envoyé à Elasticsearch (il reste dans MLflow).", run_id
+        )
+
+
 # --------------------------------- FLOWS ---------------------------------------
 @flow(name="clean", log_prints=True)
 def flow_clean():
@@ -151,9 +186,12 @@ def flow_code():
 
 @flow(name="train", log_prints=True)
 def flow_train(n_estimators=100, max_depth=None, run_name=None):
+    verifier_es()
     start_mlflow()
     prepare_data()
-    train_model(n_estimators, max_depth, run_name)
+    run_id = train_model(n_estimators, max_depth, run_name)
+    evaluate_model()
+    envoyer_sans_bloquer(run_id)
 
 
 @flow(name="evaluate", log_prints=True)
@@ -277,9 +315,10 @@ def flow_all(n_estimators=100, max_depth=None, run_name=None):
     check_security()
     run_unit_tests()
     prepare_data()
-    train_model(n_estimators, max_depth, run_name)
+    run_id = train_model(n_estimators, max_depth, run_name)
     save_model(n_estimators, max_depth)
     evaluate_model()
+    envoyer_sans_bloquer(run_id)
 
 
 # --------------------------------- Docker (CD) -----------------------------------

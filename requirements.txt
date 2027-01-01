@@ -3,8 +3,8 @@ pandas
 scikit-learn
 matplotlib
 jupyter
-fastapi version: 0.150.0
-uvicorn version: 0.54.0
+fastapi==0.150.0
+uvicorn==0.54.0
 joblib
 prefect
  streamlit==1.68.0

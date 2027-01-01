@@ -36,7 +36,9 @@ def main():
         x_train, x_test, y_train, y_test = prepare_data()
         model = train_model(x_train, y_train, **hyperparams)
         save_model(model)
-        run_id = track_training(model, x_train, hyperparams, args.run_name)
+        run_id = track_training(
+            model, x_train, hyperparams, args.run_name, y_train=y_train
+        )
         print(f"Model trained and saved. MLflow run: {run_id}")
 
     if args.evaluate:

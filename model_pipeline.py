@@ -3,6 +3,8 @@
 import os
 import subprocess
 import tempfile
+from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 import joblib
@@ -27,6 +29,12 @@ GENDER_CODES = {"Female": 0, "Male": 1}
 TRACKING_URI = os.environ.get("MLFLOW_TRACKING_URI", "http://127.0.0.1:5000")
 EXPERIMENT_NAME = "churn-prediction"
 RUN_ID_FILE = "last_run_id.txt"
+
+ES_URL = os.environ.get("ES_URL", "http://localhost:9200")
+ES_INDEX = "mlflow-metrics"
+# Nom MLflow -> nom dans l'index : "accuracy" est mesurée sur le jeu de test.
+ES_METRIC_NAMES = {"accuracy": "test_accuracy"}
+ES_PARAMS = ("n_estimators", "max_depth")
 
 
 # --------------------------------- Pipeline ML ----------------------------------
@@ -187,8 +195,11 @@ def _save_confusion_matrix(y_true, y_pred, path):
     plt.close()
 
 
-def track_training(model, x_train, params, run_name=None):
+def track_training(model, x_train, params, run_name=None, y_train=None):
     """Ouvre un run MLflow et y enregistre paramètres, tags et modèle.
+
+    Si y_train est fourni, enregistre aussi train_accuracy : son écart avec
+    l'accuracy de test révèle le sur-apprentissage.
 
     Retourne l'identifiant du run, aussi écrit dans RUN_ID_FILE : l'évaluation
     pourra ainsi rouvrir ce même run, même depuis un autre processus.
@@ -215,6 +226,9 @@ def track_training(model, x_train, params, run_name=None):
                 "git_commit": _git_commit(),
             }
         )
+        if y_train is not None:
+            train_accuracy = accuracy_score(y_train, model.predict(x_train))
+            mlflow.log_metric("train_accuracy", float(train_accuracy))
         mlflow.sklearn.log_model(
             model,
             name="model",
@@ -256,3 +270,60 @@ def track_evaluation(model, x_test, y_test, run_id=None):
             mlflow.log_artifact(str(report))
             mlflow.log_artifact(str(matrix))
     return metrics
+
+
+# --------------------------- Monitoring Elasticsearch ----------------------------
+@lru_cache(maxsize=1)
+def _es_client():
+    """Crée le client une seule fois (import local : absent de l'image Docker)."""
+    from elasticsearch import Elasticsearch
+
+    return Elasticsearch(ES_URL, request_timeout=10)
+
+
+def build_run_document(run, experiment_name):
+    """Convertit un run MLflow terminé en document pour l'index mlflow-metrics."""
+    info = run.info
+    if info.end_time is None:
+        raise ValueError(f"Le run {info.run_id} n'est pas terminé.")
+    params = dict(run.data.params)
+    metrics = {name: float(value) for name, value in run.data.metrics.items()}
+    document = {
+        "@timestamp": datetime.now(timezone.utc).isoformat(),
+        "run_id": info.run_id,
+        "run_name": info.run_name,
+        "experiment_id": info.experiment_id,
+        "experiment_name": experiment_name,
+        "status": info.status,
+        "duration_seconds": (info.end_time - info.start_time) / 1000,
+        "params": params,
+        "metrics": metrics,
+    }
+    # Copies à plat : les champs tracés dans Kibana
+    for name, value in metrics.items():
+        document[f"metric_{ES_METRIC_NAMES.get(name, name)}"] = value
+    for name in ES_PARAMS:
+        if name in params:
+            document[f"param_{name}"] = params[name]
+    return document
+
+
+def push_run_to_es(run_id):
+    """Lit un run MLflow terminé et l'envoie dans Elasticsearch.
+
+    Le run_id sert d'identifiant au document : un nouvel envoi du même run
+    remplace le document au lieu de créer un doublon.
+    """
+    import mlflow
+
+    mlflow.set_tracking_uri(TRACKING_URI)
+    run = mlflow.get_run(run_id)
+    experiment = mlflow.get_experiment(run.info.experiment_id)
+    document = build_run_document(run, experiment.name)
+
+    client = _es_client()
+    # Sans ce contrôle, Elasticsearch créerait l'index en devinant les types.
+    if not client.indices.exists(index=ES_INDEX):
+        raise RuntimeError(f"Index {ES_INDEX} absent : le créer avec son mapping.")
+    client.index(index=ES_INDEX, id=run_id, document=document)
+    return document

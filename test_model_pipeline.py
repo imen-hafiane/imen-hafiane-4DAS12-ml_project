@@ -12,6 +12,7 @@ from model_pipeline import (
     predict,
     predict_observation,
     prepare_data,
+    push_run_to_es,
     save_model,
     track_evaluation,
     track_training,
@@ -300,3 +301,66 @@ def test_track_evaluation_single_class_skips_roc_auc(
     only_ones = np.ones(len(x_test), dtype=int)
     metrics = track_evaluation(trained_model, x_test, only_ones)
     assert "roc_auc" not in metrics
+
+
+def test_track_training_logs_train_accuracy(trained_model, prepared, mlflow_local):
+    x_train, _, y_train, _ = prepared
+    run_id = track_training(trained_model, x_train, {}, y_train=y_train)
+    expected = trained_model.score(x_train, y_train)
+    logged = mlflow.get_run(run_id).data.metrics["train_accuracy"]
+    assert logged == pytest.approx(expected)
+
+
+# -------------------------- monitoring Elasticsearch ---------------------------
+class FakeElasticsearch:
+    """Remplace le client Elasticsearch : aucun serveur requis."""
+
+    def __init__(self, index_exists=True):
+        self.index_exists = index_exists
+        self.indices = self
+        self.documents = {}
+
+    def exists(self, index):
+        return self.index_exists
+
+    def index(self, index, id, document):
+        self.documents[id] = document
+
+
+@pytest.fixture
+def evaluated_run(trained_model, prepared, mlflow_local):
+    """Run complet : entraîné puis évalué."""
+    x_train, x_test, y_train, y_test = prepared
+    params = {"n_estimators": 100, "max_depth": None}
+    run_id = track_training(trained_model, x_train, params, "test-run", y_train)
+    track_evaluation(trained_model, x_test, y_test, run_id)
+    return run_id
+
+
+def test_push_run_to_es_builds_expected_document(evaluated_run, monkeypatch):
+    fake = FakeElasticsearch()
+    monkeypatch.setattr(model_pipeline, "_es_client", lambda: fake)
+    push_run_to_es(evaluated_run)
+    document = fake.documents[evaluated_run]
+    assert document["run_name"] == "test-run"
+    assert document["experiment_name"] == model_pipeline.EXPERIMENT_NAME
+    assert document["status"] == "FINISHED"
+    assert document["duration_seconds"] > 0
+    assert document["param_n_estimators"] == "100"
+    assert document["metric_test_accuracy"] == document["metrics"]["accuracy"]
+    assert isinstance(document["metric_train_accuracy"], float)
+
+
+def test_push_run_to_es_twice_keeps_one_document(evaluated_run, monkeypatch):
+    fake = FakeElasticsearch()
+    monkeypatch.setattr(model_pipeline, "_es_client", lambda: fake)
+    push_run_to_es(evaluated_run)
+    push_run_to_es(evaluated_run)
+    assert len(fake.documents) == 1
+
+
+def test_push_run_to_es_missing_index_raises(evaluated_run, monkeypatch):
+    fake = FakeElasticsearch(index_exists=False)
+    monkeypatch.setattr(model_pipeline, "_es_client", lambda: fake)
+    with pytest.raises(RuntimeError):
+        push_run_to_es(evaluated_run)
